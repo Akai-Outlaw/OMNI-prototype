@@ -1,3 +1,4 @@
+# Phase 0: Verifiy Enviornment 
 import os
 from dotenv import load_dotenv
 from anthropic import Anthropic
@@ -13,3 +14,5 @@ response = client.messages.create(
     ]
 )
 print(response)
+
+# Phase 1: 
