@@ -87,7 +87,13 @@ async def main():
                     final = await llm_stream.get_final_message()
 
                 print()
-                history.append({"role": "assistant", "content": final.content[0].text})
+
+                reply_text = ""
+                for block in final.content:
+                    if block.type == "text":
+                        reply_text = block.text
+
+                history.append({"role": "assistant", "content": reply_text})
 
         with stream:
             await asyncio.gather(conn.start_listening(), pump(), converse())
