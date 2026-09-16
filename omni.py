@@ -72,6 +72,7 @@ async def main():
             while True:
                 transcript = await turn_queue.get()
                 print(f"\nYOU: {transcript}")
+                
 
                 history.append({"role": "user", "content": transcript})
 
