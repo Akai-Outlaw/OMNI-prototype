@@ -1,4 +1,4 @@
-# OMNI - Phase 1, commit 2: "She Thinks"
+# OMNI - Phase 1, commit 3: "She Speaks"
 import os
 import re
 import asyncio
@@ -12,14 +12,13 @@ from dotenv import load_dotenv
 from deepgram import AsyncDeepgramClient
 from deepgram.core.events import EventType
 
-
 load_dotenv()
-
 
 SAMPLE_RATE = 16000
 BLOCK_FRAMES = 1280
 CLAUDE_MODEL = "claude-sonnet-5"
 SYSTEM_PROMPT = "You are OMNI. Two sentences maximum. Direct, no preamble, no lists, no markdown."
+ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/pFZP5JQG7iQjIQuC4Bku/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
 
 
 class SentenceBuffer:
@@ -77,7 +76,9 @@ async def main():
     turn_queue = asyncio.Queue()
 
     claude = AsyncAnthropic()
+    headers = {"xi-api-key": os.getenv("ELEVENLABS_API_KEY")}
     history = []
+    speaking = [False]
 
     def audio_callback(indata, frames, time_info, status):
         loop.call_soon_threadsafe(audio_queue.put_nowait, bytes(indata))
@@ -88,6 +89,12 @@ async def main():
         dtype="int16",
         blocksize=BLOCK_FRAMES,
         callback=audio_callback,
+    )
+
+    speaker = sd.RawOutputStream(
+        samplerate=SAMPLE_RATE,
+        channels=1,
+        dtype="int16",
     )
 
     deepclient = AsyncDeepgramClient()
@@ -107,37 +114,72 @@ async def main():
         async def pump():
             while True:
                 chunk = await audio_queue.get()
+                if speaking[0]:
+                    continue
                 await conn._send(chunk)
 
         async def converse():
             while True:
                 transcript = await turn_queue.get()
                 t_start = time.perf_counter()
-                t_first_audio = None
+                t_first_audio = [None]
 
                 print(f"\nYOU: {transcript}")
-
                 history.append({"role": "user", "content": transcript})
-                print("OMNI: ", end="", flush=True)
+
                 buf = SentenceBuffer()
-                async with claude.messages.stream(
-                    model=CLAUDE_MODEL,
-                    max_tokens=200,
-                    system=SYSTEM_PROMPT,
-                    messages=history,
-                ) as llm_stream:
-                    async for text in llm_stream.text_stream:
-                        for chunk in buf.push(text):
-                            print(chunk)
-                    final = await llm_stream.get_final_message()
-                    for chunk in buf.flush():
-                        print(chunk)
+
+                async with websockets.connect(ELEVEN_URL, additional_headers=headers) as ws:
+                    init = {"text": " ", "voice_settings": {"stability": 0.4, "similarity_boost": 0.8}}
+                    await ws.send(json.dumps(init))
+
+                    async def sender():
+                        async with claude.messages.stream(
+                            model=CLAUDE_MODEL,
+                            max_tokens=200,
+                            system=SYSTEM_PROMPT,
+                            messages=history,
+                        ) as llm_stream:
+                            async for text in llm_stream.text_stream:
+                                for chunk in buf.push(text):
+                                    print(f"OMNI: {chunk}")
+                                    await ws.send(json.dumps({"text": chunk, "flush": True}))
+                            final = await llm_stream.get_final_message()
+
+                        for chunk in buf.flush():
+                            print(f"OMNI: {chunk}")
+                            await ws.send(json.dumps({"text": chunk, "flush": True}))
+
+                        await ws.send(json.dumps({"text": ""}))
+                        return final
+
+                    async def receiver():
+                        async for raw in ws:
+                            data = json.loads(raw)
+                            if data.get("audio"):
+                                if t_first_audio[0] is None:
+                                    t_first_audio[0] = time.perf_counter()
+                                    speaking[0] = True
+                                pcm = base64.b64decode(data["audio"])
+                                await asyncio.to_thread(speaker.write, pcm)
+                            if data.get("isFinal"):
+                                break
+
+                    final, _ = await asyncio.gather(sender(), receiver())
+
+                await asyncio.sleep(0.3)
+                speaking[0] = False
+
+                if t_first_audio[0]:
+                    print(f"  [latency] {(t_first_audio[0] - t_start) * 1000:.0f}ms")
+
                 reply_text = ""
                 for block in final.content:
                     if block.type == "text":
                         reply_text = block.text
                 history.append({"role": "assistant", "content": reply_text})
-        with stream:
+
+        with stream, speaker:
             await asyncio.gather(conn.start_listening(), pump(), converse())
 
 
