@@ -1,19 +1,60 @@
 # OMNI - Phase 1, commit 2: "She Thinks"
 import os
-
+import re
 import asyncio
 import sounddevice as sd
+import time
+import json
+import base64
+import websockets
 from anthropic import Anthropic, AsyncAnthropic
 from dotenv import load_dotenv
 from deepgram import AsyncDeepgramClient
 from deepgram.core.events import EventType
 
+
 load_dotenv()
+
 
 SAMPLE_RATE = 16000
 BLOCK_FRAMES = 1280
 CLAUDE_MODEL = "claude-sonnet-5"
 SYSTEM_PROMPT = "You are OMNI. Two sentences maximum. Direct, no preamble, no lists, no markdown."
+
+
+class SentenceBuffer:
+    FIRST_BREAK = r"[,.!?;:]\s"
+    SECOND_BREAK = r"[.!?]\s"
+
+    def __init__(self):
+        self.buf = ""
+        self.is_first = True
+
+    def push(self, delta):
+        self.buf += delta
+        chunks = []
+
+        while True:
+            pattern = self.FIRST_BREAK if self.is_first else self.SECOND_BREAK
+            match = re.search(pattern, self.buf)
+            if not match:
+                break
+            cut = match.end()
+            chunk = self.buf[:cut]
+            self.buf = self.buf[cut:]
+            chunks.append(chunk)
+            self.is_first = False
+
+        return chunks
+
+    def flush(self):
+        rest = self.buf
+        self.buf = ""
+        self.is_first = True
+        if rest:
+            return [rest]
+        else:
+            return []
 
 
 # --- Phase 0: Environment proof.
@@ -71,12 +112,14 @@ async def main():
         async def converse():
             while True:
                 transcript = await turn_queue.get()
+                t_start = time.perf_counter()
+                t_first_audio = None
+
                 print(f"\nYOU: {transcript}")
-                
 
                 history.append({"role": "user", "content": transcript})
-
                 print("OMNI: ", end="", flush=True)
+                buf = SentenceBuffer()
                 async with claude.messages.stream(
                     model=CLAUDE_MODEL,
                     max_tokens=200,
@@ -84,18 +127,16 @@ async def main():
                     messages=history,
                 ) as llm_stream:
                     async for text in llm_stream.text_stream:
-                        print(text, end="", flush=True)
+                        for chunk in buf.push(text):
+                            print(chunk)
                     final = await llm_stream.get_final_message()
-
-                print()
-
+                    for chunk in buf.flush():
+                        print(chunk)
                 reply_text = ""
                 for block in final.content:
                     if block.type == "text":
                         reply_text = block.text
-
                 history.append({"role": "assistant", "content": reply_text})
-
         with stream:
             await asyncio.gather(conn.start_listening(), pump(), converse())
 

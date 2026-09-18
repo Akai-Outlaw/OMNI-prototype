@@ -36,6 +36,9 @@ class SentenceBuffer:
         else:
             return []
 
+        
+
+
 
 buf = SentenceBuffer()
 print(buf.push("Sure Sir"))
