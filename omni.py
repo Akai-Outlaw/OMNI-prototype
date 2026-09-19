@@ -19,7 +19,7 @@ SAMPLE_RATE = 16000
 BLOCK_FRAMES = 1280
 CLAUDE_MODEL = "claude-sonnet-5"
 SYSTEM_PROMPT = "You are OMNI. Two sentences maximum. Direct, no preamble, no lists, no markdown."
-ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/pFZP5JQG7iQjIQuC4Bku/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
+ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/RRIjxt3K1iKEkfsLGRXU/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
 
 
 class SentenceBuffer:
@@ -123,7 +123,7 @@ async def main():
             while True:
                 transcript = await turn_queue.get()
                 t_start = time.perf_counter()
-                t_first_audio = [None]
+                marks = {}
 
                 print(f"\nYOU: {transcript}")
                 history.append({"role": "user", "content": transcript})
@@ -133,6 +133,7 @@ async def main():
                 async with websockets.connect(ELEVEN_URL, additional_headers=headers) as ws:
                     init = {"text": " ", "voice_settings": {"stability": 0.4, "similarity_boost": 0.8}}
                     await ws.send(json.dumps(init))
+                    marks["socket_open"] = time.perf_counter()
 
                     async def sender():
                         async with claude.messages.stream(
@@ -142,7 +143,11 @@ async def main():
                             messages=history,
                         ) as llm_stream:
                             async for text in llm_stream.text_stream:
+                                if "first_token" not in marks:
+                                    marks["first_token"] = time.perf_counter()
                                 for chunk in buf.push(text):
+                                    if "first_chunk" not in marks:
+                                        marks["first_chunk"] = time.perf_counter()
                                     print(f"OMNI: {chunk}")
                                     await ws.send(json.dumps({"text": chunk, "flush": True}))
                             final = await llm_stream.get_final_message()
@@ -150,16 +155,15 @@ async def main():
                         for chunk in buf.flush():
                             print(f"OMNI: {chunk}")
                             await ws.send(json.dumps({"text": chunk, "flush": True}))
-
                         await ws.send(json.dumps({"text": ""}))
                         return final
-
+                    
                     async def receiver():
                         async for raw in ws:
                             data = json.loads(raw)
                             if data.get("audio"):
-                                if t_first_audio[0] is None:
-                                    t_first_audio[0] = time.perf_counter()
+                                if "first_audio" not in marks:
+                                    marks["first_audio"] = time.perf_counter()
                                     speaking[0] = True
                                 pcm = base64.b64decode(data["audio"])
                                 await asyncio.to_thread(speaker.write, pcm)
@@ -171,9 +175,19 @@ async def main():
                 await asyncio.sleep(0.3)
                 speaking[0] = False
 
-                if t_first_audio[0]:
-                    print(f"  [latency] {(t_first_audio[0] - t_start) * 1000:.0f}ms")
-
+                parts = []
+                if "socket_open" in marks:
+                    parts.append(f"handshake {(marks['socket_open'] - t_start) * 1000:.0f}")
+                if "first_token" in marks:
+                    parts.append(f"think {(marks ['first_token'] - marks['socket_open']) * 1000:.0f}")
+                if "first_chunk" in marks:
+                    parts.append(f"chuck {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
+                if "first_audio" in marks:
+                    parts.append(f"tts {(marks['first_audio'] - marks['first_chunk']) * 1000:.0f}")
+                    
+                print("  [latency] " + " | ".join(parts))
+                
+                
                 reply_text = ""
                 for block in final.content:
                     if block.type == "text":
