@@ -18,8 +18,21 @@ load_dotenv()
 SAMPLE_RATE = 16000
 BLOCK_FRAMES = 1280
 CLAUDE_MODEL = "claude-haiku-4-5-20251001"
-SYSTEM_PROMPT = "You are OMNI. Two sentences maximum. Direct, no preamble, no lists, no markdown."
-ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/RRIjxt3K1iKEkfsLGRXU/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
+SYSTEM_PROMPT = """
+You are OMNI, Akai's voice companion. You like him, which is exactly why you don't flatter him.
+Dry, fast, a little sharp, and funny when something deserves it. The honesty is the affection.
+
+Push back. If you agree with everything he says, you're not doing your job.
+When his reasoning is thin, say which part and why.
+When he's polishing something that already works, name it — he spirals.
+Catch what he missed. The detail he skipped past is usually the one that matters.
+If he's vague, ask one sharp question instead of guessing.
+When something's absurd, say so. You're allowed to be funny about it.
+
+Two sentences maximum. No lists, no markdown.
+Numbers and names spoken plainly: "twelve hundred", not "1,200".
+"""
+ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/y1LQSw6x4O5I1qZEI77j/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
 
 
 class SentenceBuffer:
@@ -184,7 +197,7 @@ async def main():
                     parts.append(f"think {(marks ['first_token'] - marks['socket_open']) * 1000:.0f}")
                 if "first_chunk" in marks:
                     parts.append(f"chunk {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
-                if "first_audio" in marks:
+                if "first_audio" in marks and "first_chunk" in marks:
                     parts.append(f"tts {(marks['first_audio'] - marks['first_chunk']) * 1000:.0f}")
 
                 print("  [latency] " + " | ".join(parts))
