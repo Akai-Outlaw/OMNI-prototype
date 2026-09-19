@@ -17,7 +17,7 @@ load_dotenv()
 
 SAMPLE_RATE = 16000
 BLOCK_FRAMES = 1280
-CLAUDE_MODEL = "claude-sonnet-5"
+CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 SYSTEM_PROMPT = "You are OMNI. Two sentences maximum. Direct, no preamble, no lists, no markdown."
 ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/RRIjxt3K1iKEkfsLGRXU/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
 
@@ -141,6 +141,7 @@ async def main():
                             max_tokens=200,
                             system=SYSTEM_PROMPT,
                             messages=history,
+                            
                         ) as llm_stream:
                             async for text in llm_stream.text_stream:
                                 if "first_token" not in marks:
@@ -171,6 +172,7 @@ async def main():
                                 break
 
                     final, _ = await asyncio.gather(sender(), receiver())
+                    print(final.usage)
 
                 await asyncio.sleep(0.3)
                 speaking[0] = False
@@ -181,10 +183,10 @@ async def main():
                 if "first_token" in marks:
                     parts.append(f"think {(marks ['first_token'] - marks['socket_open']) * 1000:.0f}")
                 if "first_chunk" in marks:
-                    parts.append(f"chuck {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
+                    parts.append(f"chunk {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
                 if "first_audio" in marks:
                     parts.append(f"tts {(marks['first_audio'] - marks['first_chunk']) * 1000:.0f}")
-                    
+
                 print("  [latency] " + " | ".join(parts))
                 
                 
