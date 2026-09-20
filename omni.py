@@ -268,7 +268,7 @@ async def main():
         with stream, speaker:
             await asyncio.gather(conn.start_listening(), pump(), converse())
 
-print(read_vault_note("OMNI Index.md"))
+
 try:
     asyncio.run(main())
 except KeyboardInterrupt:
