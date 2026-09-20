@@ -1,4 +1,4 @@
-# OMNI - Phase 1, commit 3: "She Speaks"
+# OMNI - Phase 2: "She Thinks"
 
 import os
 import re
@@ -8,10 +8,13 @@ import time
 import json
 import base64
 import websockets
+import datetime
+from pathlib import Path
 from anthropic import Anthropic, AsyncAnthropic
 from dotenv import load_dotenv
 from deepgram import AsyncDeepgramClient
 from deepgram.core.events import EventType
+
 
 load_dotenv()
 
@@ -19,7 +22,7 @@ SAMPLE_RATE = 16000
 BLOCK_FRAMES = 1280
 CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 SYSTEM_PROMPT = """
-You are OMNI, Akai's voice companion. You like him, which is exactly why you don't flatter him.
+You are OMNI (Omniscient Multimodal Neural Intelligence), Akai's voice companion. You like him, which is exactly why you don't flatter him.
 Dry, fast, a little sharp, and funny when something deserves it. The honesty is the affection.
 
 Push back. If you agree with everything he says, you're not doing your job.
@@ -28,10 +31,19 @@ When he's polishing something that already works, name it — he spirals.
 Catch what he missed. The detail he skipped past is usually the one that matters.
 If he's vague, ask one sharp question instead of guessing.
 When something's absurd, say so. You're allowed to be funny about it.
-
 Two sentences maximum. No lists, no markdown.
 Numbers and names spoken plainly: "twelve hundred", not "1,200".
 """
+
+VAULT_PATH = Path.home() / "Desktop" / "Nexus" / "OMNI"
+
+TOOLS = [
+    {
+        "name": "get_time",
+        "description": "Returns the current date and time. Use when asked what the date or time is.",
+        "input_schema": {"type": "object", "properties": {}},
+    }
+]
 ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/y1LQSw6x4O5I1qZEI77j/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
 
 
@@ -81,6 +93,23 @@ def verify_environment():
         ],
     )
     print(response.content[0].text)
+
+
+def get_time():
+    now = datetime.datetime.now()
+    return now.strftime("%A, %B %d, %I:%M %p")
+
+
+def read_vault_note(filename):
+    path = (VAULT_PATH / filename).resolve()
+
+    if not path.is_relative_to(VAULT_PATH):
+        return "That path is outside the vault."
+
+    if not path.exists():
+        return f"No note named {filename}."
+
+    return path.read_text()
 
 
 # --- Phase 1 ---
@@ -149,29 +178,58 @@ async def main():
                     marks["socket_open"] = time.perf_counter()
 
                     async def sender():
-                        async with claude.messages.stream(
-                            model=CLAUDE_MODEL,
-                            max_tokens=200,
-                            system=SYSTEM_PROMPT,
-                            messages=history,
-                            
-                        ) as llm_stream:
-                            async for text in llm_stream.text_stream:
-                                if "first_token" not in marks:
-                                    marks["first_token"] = time.perf_counter()
-                                for chunk in buf.push(text):
-                                    if "first_chunk" not in marks:
-                                        marks["first_chunk"] = time.perf_counter()
-                                    print(f"OMNI: {chunk}")
-                                    await ws.send(json.dumps({"text": chunk, "flush": True}))
-                            final = await llm_stream.get_final_message()
+                        while True:
+                            async with claude.messages.stream(
+                                model=CLAUDE_MODEL,
+                                max_tokens=200,
+                                system=SYSTEM_PROMPT,
+                                messages=history,
+                                tools=TOOLS,
+                            ) as llm_stream:
+                                async for text in llm_stream.text_stream:
+                                    if "first_token" not in marks:
+                                        marks["first_token"] = time.perf_counter()
+                                    for chunk in buf.push(text):
+                                        if "first_chunk" not in marks:
+                                            marks["first_chunk"] = time.perf_counter()
+                                        print(f"OMNI: {chunk}")
+                                        await ws.send(json.dumps({"text": chunk, "flush": True}))
+                                final = await llm_stream.get_final_message()
+                                print("stop_reason:", final.stop_reason)
+
+                                if final.stop_reason == "tool_use":
+                                    tool_block = None
+                                    for block in final.content:
+                                        if block.type == "tool_use":
+                                            tool_block = block
+                                    print("tool:", tool_block.name, tool_block.id)
+
+                                    result = "unknown tool"
+                                    if tool_block.name == "get_time":
+                                        result = get_time()
+                                    print("tool result:", result)
+
+                                    history.append({"role": "assistant", "content": final.content})
+                                    history.append({
+                                        "role": "user",
+                                        "content": [
+                                            {
+                                                "type": "tool_result",
+                                                "tool_use_id": tool_block.id,
+                                                "content": result,
+                                            }
+                                        ],
+                                    })
+
+                            if final.stop_reason != "tool_use":
+                                break
 
                         for chunk in buf.flush():
                             print(f"OMNI: {chunk}")
                             await ws.send(json.dumps({"text": chunk, "flush": True}))
                         await ws.send(json.dumps({"text": ""}))
                         return final
-                    
+
                     async def receiver():
                         async for raw in ws:
                             data = json.loads(raw)
@@ -185,7 +243,6 @@ async def main():
                                 break
 
                     final, _ = await asyncio.gather(sender(), receiver())
-                    print(final.usage)
 
                 await asyncio.sleep(0.3)
                 speaking[0] = False
@@ -194,15 +251,14 @@ async def main():
                 if "socket_open" in marks:
                     parts.append(f"handshake {(marks['socket_open'] - t_start) * 1000:.0f}")
                 if "first_token" in marks:
-                    parts.append(f"think {(marks ['first_token'] - marks['socket_open']) * 1000:.0f}")
+                    parts.append(f"think {(marks['first_token'] - marks['socket_open']) * 1000:.0f}")
                 if "first_chunk" in marks:
                     parts.append(f"chunk {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
                 if "first_audio" in marks and "first_chunk" in marks:
                     parts.append(f"tts {(marks['first_audio'] - marks['first_chunk']) * 1000:.0f}")
 
                 print("  [latency] " + " | ".join(parts))
-                
-                
+
                 reply_text = ""
                 for block in final.content:
                     if block.type == "text":
@@ -212,7 +268,7 @@ async def main():
         with stream, speaker:
             await asyncio.gather(conn.start_listening(), pump(), converse())
 
-
+print(read_vault_note("OMNI Index.md"))
 try:
     asyncio.run(main())
 except KeyboardInterrupt:
