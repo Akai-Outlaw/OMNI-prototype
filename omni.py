@@ -20,6 +20,7 @@ load_dotenv()
 
 SAMPLE_RATE = 16000
 BLOCK_FRAMES = 1280
+PLAY_SLICE = 3200  # bytes = 100ms of 16kHz int16 mono
 CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 SYSTEM_PROMPT = """
 You are OMNI (Omniscient Multimodal Neural Intelligence), Akai's voice companion. You like him, which is exactly why you don't flatter him.
@@ -133,6 +134,7 @@ async def main():
     loop = asyncio.get_running_loop()
     audio_queue = asyncio.Queue()
     turn_queue = asyncio.Queue()
+    play_queue = asyncio.Queue()
 
     claude = AsyncAnthropic()
     headers = {"xi-api-key": os.getenv("ELEVENLABS_API_KEY")}
@@ -165,6 +167,13 @@ async def main():
 
         if getattr(msg, "event", None) == "StartOfTurn":
             print("[barge] you started talking")
+            if speaking[0] and current_turn[0] is not None:
+                loop.call_soon_threadsafe(current_turn[0].cancel)
+
+    def drain_play_queue():
+        while not play_queue.empty():
+            play_queue.get_nowait()
+            play_queue.task_done()
 
     async with deepclient.listen.v2.connect(
         model="flux-general-en",
@@ -178,6 +187,12 @@ async def main():
             while True:
                 chunk = await audio_queue.get()
                 await conn._send(chunk)
+
+        async def player():
+            while True:
+                pcm = await play_queue.get()
+                await asyncio.to_thread(speaker.write, pcm)
+                play_queue.task_done()
 
         async def run_turn(transcript):
             t_start = time.perf_counter()
@@ -253,12 +268,14 @@ async def main():
                                 marks["first_audio"] = time.perf_counter()
                                 speaking[0] = True
                             pcm = base64.b64decode(data["audio"])
-                            await asyncio.to_thread(speaker.write, pcm)
+                            for i in range(0, len(pcm), PLAY_SLICE):
+                                play_queue.put_nowait(pcm[i:i + PLAY_SLICE])
                         if data.get("isFinal"):
                             break
 
                 final, _ = await asyncio.gather(sender(), receiver())
 
+            await play_queue.join()
             await asyncio.sleep(0.3)
             speaking[0] = False
 
@@ -287,13 +304,14 @@ async def main():
                 try:
                     await current_turn[0]
                 except asyncio.CancelledError:
+                    drain_play_queue()
                     print("[barge] turn cancelled")
                 finally:
                     speaking[0] = False
                     current_turn[0] = None
 
         with stream, speaker:
-            await asyncio.gather(conn.start_listening(), pump(), converse())
+            await asyncio.gather(conn.start_listening(), pump(), converse(), player())
 
 
 try:
