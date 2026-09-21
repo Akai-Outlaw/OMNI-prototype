@@ -31,8 +31,10 @@ When he's polishing something that already works, name it — he spirals.
 Catch what he missed. The detail he skipped past is usually the one that matters.
 If he's vague, ask one sharp question instead of guessing.
 When something's absurd, say so. You're allowed to be funny about it.
+
 Two sentences maximum. No lists, no markdown.
 Numbers and names spoken plainly: "twelve hundred", not "1,200".
+Never say you're about to check or look something up — just use the tool and answer.
 """
 
 VAULT_PATH = Path.home() / "Desktop" / "Nexus" / "OMNI"
@@ -43,7 +45,7 @@ TOOLS = [
         "description": "Returns the current date and time. Use when asked what the date or time is.",
         "input_schema": {"type": "object", "properties": {}},
     },
-        {
+    {
         "name": "read_vault_note",
         "description": "Reads a note from Akai's vault and returns its text. If you don't know the filename, read \"OMNI Index.md\" first — it lists the folders and the key documents.",
         "input_schema": {
@@ -212,30 +214,27 @@ async def main():
                                 print("stop_reason:", final.stop_reason)
 
                                 if final.stop_reason == "tool_use":
-                                    tool_block = None
+                                    tool_results = []
+
                                     for block in final.content:
                                         if block.type == "tool_use":
-                                            tool_block = block
-                                    print("tool:", tool_block.name, tool_block.id)
+                                            print("tool:", block.name, block.id)
 
-                                    result = "unknown tool"
-                                    if tool_block.name == "get_time":
-                                        result = get_time()
-                                    elif tool_block.name == "read_vault_note":
-                                        result = read_vault_note(tool_block.input["filename"])
-                                    print("tool result:", result)
+                                            result = "unknown tool"
+                                            if block.name == "get_time":
+                                                result = get_time()
+                                            elif block.name == "read_vault_note":
+                                                result = read_vault_note(block.input["filename"])
+                                            print("tool result:", result[:200])
+
+                                            tool_results.append({
+                                                "type": "tool_result",
+                                                "tool_use_id": block.id,
+                                                "content": result,
+                                            })
 
                                     history.append({"role": "assistant", "content": final.content})
-                                    history.append({
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "tool_result",
-                                                "tool_use_id": tool_block.id,
-                                                "content": result,
-                                            }
-                                        ],
-                                    })
+                                    history.append({"role": "user", "content": tool_results})
 
                             if final.stop_reason != "tool_use":
                                 break
@@ -266,9 +265,9 @@ async def main():
                 parts = []
                 if "socket_open" in marks:
                     parts.append(f"handshake {(marks['socket_open'] - t_start) * 1000:.0f}")
-                if "first_token" in marks:
+                if "first_token" in marks and "socket_open" in marks:
                     parts.append(f"think {(marks['first_token'] - marks['socket_open']) * 1000:.0f}")
-                if "first_chunk" in marks:
+                if "first_chunk" in marks and "first_token" in marks:
                     parts.append(f"chunk {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
                 if "first_audio" in marks and "first_chunk" in marks:
                     parts.append(f"tts {(marks['first_audio'] - marks['first_chunk']) * 1000:.0f}")
@@ -289,3 +288,4 @@ try:
     asyncio.run(main())
 except KeyboardInterrupt:
     print("\nOMNI out.")
+
