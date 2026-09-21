@@ -138,6 +138,7 @@ async def main():
     headers = {"xi-api-key": os.getenv("ELEVENLABS_API_KEY")}
     history = []
     speaking = [False]
+    current_turn = [None]
 
     def audio_callback(indata, frames, time_info, status):
         loop.call_soon_threadsafe(audio_queue.put_nowait, bytes(indata))
@@ -162,6 +163,9 @@ async def main():
         if getattr(msg, "event", None) == "EndOfTurn" and msg.transcript:
             loop.call_soon_threadsafe(turn_queue.put_nowait, msg.transcript)
 
+        if getattr(msg, "event", None) == "StartOfTurn":
+            print("[barge] you started talking")
+
     async with deepclient.listen.v2.connect(
         model="flux-general-en",
         encoding="linear16",
@@ -173,112 +177,120 @@ async def main():
         async def pump():
             while True:
                 chunk = await audio_queue.get()
-                if speaking[0]:
-                    continue
                 await conn._send(chunk)
+
+        async def run_turn(transcript):
+            t_start = time.perf_counter()
+            marks = {}
+
+            print(f"\nYOU: {transcript}")
+            history.append({"role": "user", "content": transcript})
+
+            buf = SentenceBuffer()
+
+            async with websockets.connect(ELEVEN_URL, additional_headers=headers) as ws:
+                init = {"text": " ", "voice_settings": {"stability": 0.4, "similarity_boost": 0.8}}
+                await ws.send(json.dumps(init))
+                marks["socket_open"] = time.perf_counter()
+
+                async def sender():
+                    while True:
+                        async with claude.messages.stream(
+                            model=CLAUDE_MODEL,
+                            max_tokens=200,
+                            system=SYSTEM_PROMPT,
+                            messages=history,
+                            tools=TOOLS,
+                        ) as llm_stream:
+                            async for text in llm_stream.text_stream:
+                                if "first_token" not in marks:
+                                    marks["first_token"] = time.perf_counter()
+                                for chunk in buf.push(text):
+                                    if "first_chunk" not in marks:
+                                        marks["first_chunk"] = time.perf_counter()
+                                    print(f"OMNI: {chunk}")
+                                    await ws.send(json.dumps({"text": chunk, "flush": True}))
+                            final = await llm_stream.get_final_message()
+                            print("stop_reason:", final.stop_reason)
+
+                            if final.stop_reason == "tool_use":
+                                tool_results = []
+
+                                for block in final.content:
+                                    if block.type == "tool_use":
+                                        print("tool:", block.name, block.id)
+
+                                        result = "unknown tool"
+                                        if block.name == "get_time":
+                                            result = get_time()
+                                        elif block.name == "read_vault_note":
+                                            result = read_vault_note(block.input["filename"])
+                                        print("tool result:", result[:200])
+
+                                        tool_results.append({
+                                            "type": "tool_result",
+                                            "tool_use_id": block.id,
+                                            "content": result,
+                                        })
+
+                                history.append({"role": "assistant", "content": final.content})
+                                history.append({"role": "user", "content": tool_results})
+
+                        if final.stop_reason != "tool_use":
+                            break
+
+                    for chunk in buf.flush():
+                        print(f"OMNI: {chunk}")
+                        await ws.send(json.dumps({"text": chunk, "flush": True}))
+                    await ws.send(json.dumps({"text": ""}))
+                    return final
+
+                async def receiver():
+                    async for raw in ws:
+                        data = json.loads(raw)
+                        if data.get("audio"):
+                            if "first_audio" not in marks:
+                                marks["first_audio"] = time.perf_counter()
+                                speaking[0] = True
+                            pcm = base64.b64decode(data["audio"])
+                            await asyncio.to_thread(speaker.write, pcm)
+                        if data.get("isFinal"):
+                            break
+
+                final, _ = await asyncio.gather(sender(), receiver())
+
+            await asyncio.sleep(0.3)
+            speaking[0] = False
+
+            parts = []
+            if "socket_open" in marks:
+                parts.append(f"handshake {(marks['socket_open'] - t_start) * 1000:.0f}")
+            if "first_token" in marks and "socket_open" in marks:
+                parts.append(f"think {(marks['first_token'] - marks['socket_open']) * 1000:.0f}")
+            if "first_chunk" in marks and "first_token" in marks:
+                parts.append(f"chunk {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
+            if "first_audio" in marks and "first_chunk" in marks:
+                parts.append(f"tts {(marks['first_audio'] - marks['first_chunk']) * 1000:.0f}")
+
+            print("  [latency] " + " | ".join(parts))
+
+            reply_text = ""
+            for block in final.content:
+                if block.type == "text":
+                    reply_text = block.text
+            history.append({"role": "assistant", "content": reply_text})
 
         async def converse():
             while True:
                 transcript = await turn_queue.get()
-                t_start = time.perf_counter()
-                marks = {}
-
-                print(f"\nYOU: {transcript}")
-                history.append({"role": "user", "content": transcript})
-
-                buf = SentenceBuffer()
-
-                async with websockets.connect(ELEVEN_URL, additional_headers=headers) as ws:
-                    init = {"text": " ", "voice_settings": {"stability": 0.4, "similarity_boost": 0.8}}
-                    await ws.send(json.dumps(init))
-                    marks["socket_open"] = time.perf_counter()
-
-                    async def sender():
-                        while True:
-                            async with claude.messages.stream(
-                                model=CLAUDE_MODEL,
-                                max_tokens=200,
-                                system=SYSTEM_PROMPT,
-                                messages=history,
-                                tools=TOOLS,
-                            ) as llm_stream:
-                                async for text in llm_stream.text_stream:
-                                    if "first_token" not in marks:
-                                        marks["first_token"] = time.perf_counter()
-                                    for chunk in buf.push(text):
-                                        if "first_chunk" not in marks:
-                                            marks["first_chunk"] = time.perf_counter()
-                                        print(f"OMNI: {chunk}")
-                                        await ws.send(json.dumps({"text": chunk, "flush": True}))
-                                final = await llm_stream.get_final_message()
-                                print("stop_reason:", final.stop_reason)
-
-                                if final.stop_reason == "tool_use":
-                                    tool_results = []
-
-                                    for block in final.content:
-                                        if block.type == "tool_use":
-                                            print("tool:", block.name, block.id)
-
-                                            result = "unknown tool"
-                                            if block.name == "get_time":
-                                                result = get_time()
-                                            elif block.name == "read_vault_note":
-                                                result = read_vault_note(block.input["filename"])
-                                            print("tool result:", result[:200])
-
-                                            tool_results.append({
-                                                "type": "tool_result",
-                                                "tool_use_id": block.id,
-                                                "content": result,
-                                            })
-
-                                    history.append({"role": "assistant", "content": final.content})
-                                    history.append({"role": "user", "content": tool_results})
-
-                            if final.stop_reason != "tool_use":
-                                break
-
-                        for chunk in buf.flush():
-                            print(f"OMNI: {chunk}")
-                            await ws.send(json.dumps({"text": chunk, "flush": True}))
-                        await ws.send(json.dumps({"text": ""}))
-                        return final
-
-                    async def receiver():
-                        async for raw in ws:
-                            data = json.loads(raw)
-                            if data.get("audio"):
-                                if "first_audio" not in marks:
-                                    marks["first_audio"] = time.perf_counter()
-                                    speaking[0] = True
-                                pcm = base64.b64decode(data["audio"])
-                                await asyncio.to_thread(speaker.write, pcm)
-                            if data.get("isFinal"):
-                                break
-
-                    final, _ = await asyncio.gather(sender(), receiver())
-
-                await asyncio.sleep(0.3)
-                speaking[0] = False
-
-                parts = []
-                if "socket_open" in marks:
-                    parts.append(f"handshake {(marks['socket_open'] - t_start) * 1000:.0f}")
-                if "first_token" in marks and "socket_open" in marks:
-                    parts.append(f"think {(marks['first_token'] - marks['socket_open']) * 1000:.0f}")
-                if "first_chunk" in marks and "first_token" in marks:
-                    parts.append(f"chunk {(marks['first_chunk'] - marks['first_token']) * 1000:.0f}")
-                if "first_audio" in marks and "first_chunk" in marks:
-                    parts.append(f"tts {(marks['first_audio'] - marks['first_chunk']) * 1000:.0f}")
-
-                print("  [latency] " + " | ".join(parts))
-
-                reply_text = ""
-                for block in final.content:
-                    if block.type == "text":
-                        reply_text = block.text
-                history.append({"role": "assistant", "content": reply_text})
+                current_turn[0] = asyncio.create_task(run_turn(transcript))
+                try:
+                    await current_turn[0]
+                except asyncio.CancelledError:
+                    print("[barge] turn cancelled")
+                finally:
+                    speaking[0] = False
+                    current_turn[0] = None
 
         with stream, speaker:
             await asyncio.gather(conn.start_listening(), pump(), converse())
@@ -288,4 +300,3 @@ try:
     asyncio.run(main())
 except KeyboardInterrupt:
     print("\nOMNI out.")
-
