@@ -42,7 +42,21 @@ TOOLS = [
         "name": "get_time",
         "description": "Returns the current date and time. Use when asked what the date or time is.",
         "input_schema": {"type": "object", "properties": {}},
-    }
+    },
+        {
+        "name": "read_vault_note",
+        "description": "Reads a note from Akai's vault and returns its text. If you don't know the filename, read \"OMNI Index.md\" first — it lists the folders and the key documents.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "filename": {
+                    "type": "string",
+                    "description": "Path relative to the vault root. Subfolders allowed, e.g. 'Developments/Build Roadmap.md'.",
+                }
+            },
+            "required": ["filename"],
+        },
+    },
 ]
 ELEVEN_URL = "wss://api.elevenlabs.io/v1/text-to-speech/y1LQSw6x4O5I1qZEI77j/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000"
 
@@ -207,6 +221,8 @@ async def main():
                                     result = "unknown tool"
                                     if tool_block.name == "get_time":
                                         result = get_time()
+                                    elif tool_block.name == "read_vault_note":
+                                        result = read_vault_note(tool_block.input["filename"])
                                     print("tool result:", result)
 
                                     history.append({"role": "assistant", "content": final.content})
