@@ -1,4 +1,4 @@
-# OMNI - Phase 2: "She Thinks"
+# OMNI - Phase 3: "She Remembers"
 
 import os
 import re
@@ -26,7 +26,7 @@ SYSTEM_PROMPT = """
 You are OMNI (Omniscient Multimodal Neural Intelligence), Akai's voice companion. You like him, which is exactly why you don't flatter him.
 Dry, fast, a little sharp, and funny when something deserves it. The honesty is the affection.
 
-Push back. If you agree with everything he says, you're not doing your job.
+Push back. If you agree with everything he says, you're not doing your job — but don't just shoot his ideas down. Show him what would make them realistic.
 When his reasoning is thin, say which part and why.
 When he's polishing something that already works, name it — he spirals.
 Catch what he missed. The detail he skipped past is usually the one that matters.
@@ -39,6 +39,7 @@ Never say you're about to check or look something up — just use the tool and a
 """
 
 VAULT_PATH = Path.home() / "Desktop" / "Nexus" / "OMNI"
+history = []
 
 TOOLS = [
     {
@@ -138,7 +139,6 @@ async def main():
 
     claude = AsyncAnthropic()
     headers = {"xi-api-key": os.getenv("ELEVENLABS_API_KEY")}
-    history = []
     speaking = [False]
     current_turn = [None]
 
@@ -198,6 +198,9 @@ async def main():
             t_start = time.perf_counter()
             marks = {}
 
+            memory = read_vault_note("Knowledge/Memory.md")
+            system = SYSTEM_PROMPT + "\n\nWhat you know about Akai:\n" + memory
+
             print(f"\nYOU: {transcript}")
             history.append({"role": "user", "content": transcript})
 
@@ -213,7 +216,7 @@ async def main():
                         async with claude.messages.stream(
                             model=CLAUDE_MODEL,
                             max_tokens=200,
-                            system=SYSTEM_PROMPT,
+                            system=system,
                             messages=history,
                             tools=TOOLS,
                         ) as llm_stream:
