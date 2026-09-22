@@ -129,6 +129,17 @@ def read_vault_note(filename):
 
     return path.read_text()
 
+def extract_memories():
+    lines = []
+    for msg in history:
+        if isinstance(msg["content"], str):
+            lines.append(f"{msg["role"]}: {msg["content"]}")
+
+    transcript = "\n".join(lines)
+    return transcript
+
+
+
 
 # --- Phase 1 ---
 async def main():
@@ -321,3 +332,4 @@ try:
     asyncio.run(main())
 except KeyboardInterrupt:
     print("\nOMNI out.")
+    print(extract_memories())
