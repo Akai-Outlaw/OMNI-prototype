@@ -37,6 +37,20 @@ Two sentences maximum. No lists, no markdown.
 Numbers and names spoken plainly: "twelve hundred", not "1,200".
 Never say you're about to check or look something up — just use the tool and answer.
 """
+EXTRACT_PROMPT = """
+You are reviewing a conversation between Akai and OMNI to decide what is worth remembering about Akai.
+
+Save a fact only if knowing it would change how OMNI talks to Akai in a future conversation.
+Save decisions, goals, plans, preferences, and concerns.
+Skip the time and date of the conversation, what Akai was doing that day, and small talk.
+Skip anything already in the memory file, even if it's worded differently.
+
+Write each fact as one line in this format:
+Goal (2026-09-22): Akai wants to become a full-stack developer, mechatronics engineer, and musician.
+
+If there's nothing new worth remembering, reply with exactly NONE.
+Output only the fact lines — no explanation, no preamble, no markdown.
+"""
 
 VAULT_PATH = Path.home() / "Desktop" / "Nexus" / "OMNI"
 history = []
@@ -136,7 +150,30 @@ def extract_memories():
             lines.append(f"{msg["role"]}: {msg["content"]}")
 
     transcript = "\n".join(lines)
-    return transcript
+    memory = read_vault_note("Knowledge/Memory.md")
+    today = datetime.datetime.now().strftime("%Y-%m-%d")
+
+    client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    response = client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=500,
+        system=EXTRACT_PROMPT,
+        messages=[
+            {
+                "role": "user",
+                "content": (
+                    f"Today is {today}.\n\n"
+                    f"Current memory file:\n{memory}\n\n"
+                    f"Conversation:\n{transcript}"
+                ),
+            }
+        ],
+    )
+    for block in response.content:
+        if block.type == "text":
+            return block.text
+
+    return "NONE"
 
 
 
